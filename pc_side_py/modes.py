@@ -24,10 +24,17 @@ class BaseMode:
         elif action_type == "arrow" and config["arrow_actions"]:
             self.controller.send_beep_command(1)
 class MouseMode(BaseMode):
+    # Movement is pixels per second, not pixels per frame, so the pointer feels
+    # the same whether the link delivers 110 frames/s (USB) or 30 (Bluetooth).
+    # A stalled link must not move the cursor by the whole gap, so a single
+    # frame may never claim more than this many seconds of movement.
+    MAX_FRAME_GAP = 0.05
+
     def __init__(self, controller_ref):
         super().__init__("mouse", controller_ref)
         self.stick_held_start_time = 0
         self.is_stick_active = False
+        self.last_frame_time = 0.0
 
     @property
     def deadzone(self):
@@ -35,6 +42,13 @@ class MouseMode(BaseMode):
 
     def handle_input(self, dx, dy, sniper_active, current_time):
         cfg = self.controller.config["mouse"]
+
+        if self.last_frame_time:
+            dt = min(current_time - self.last_frame_time, self.MAX_FRAME_GAP)
+        else:
+            dt = 0.0
+        self.last_frame_time = current_time
+
         currently_active = abs(dx) > self.deadzone or abs(dy) > self.deadzone
         
         if currently_active and not sniper_active:
@@ -52,8 +66,8 @@ class MouseMode(BaseMode):
             self.is_stick_active = False
             current_modifier = cfg["base_speed"]
 
-        move_x = dy * current_modifier if abs(dy) > self.deadzone else 0
-        move_y = dx * current_modifier if abs(dx) > self.deadzone else 0
+        move_x = dy * current_modifier * dt if abs(dy) > self.deadzone else 0
+        move_y = dx * current_modifier * dt if abs(dx) > self.deadzone else 0
 
         if move_x != 0 or move_y != 0:
             pyautogui.moveRel(move_x, move_y)

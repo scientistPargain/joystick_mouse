@@ -7,7 +7,7 @@
   },
   "mouse": {
     "deadzone": 155,
-    "base_speed": 0.015,
+    "base_speed": 1.65,
     "max_speed_mult": 4.0,
     "ramp_time": 2.9,
     "sniper_mult": 0.2

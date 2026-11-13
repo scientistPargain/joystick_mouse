@@ -124,7 +124,12 @@ def test_partial_frame_is_not_applied_until_complete():
 
 
 def test_backlog_does_not_replay_as_pointer_movement():
-    """A backlog of frames must move the pointer once (the newest), not N times."""
+    """A backlog of frames must not fling the cursor across the screen.
+
+    The burst is processed at one instant, so `dt` clamps to 0: the old
+    (buggy) behaviour replayed the whole backlog as movement; the time-based
+    model may move at most once, by less than a pixel.
+    """
     port = FakeSerial()
     ctrl = make_controller(port)
     ctrl.config["mouse"]["deadzone"] = 150
@@ -132,11 +137,11 @@ def test_backlog_does_not_replay_as_pointer_movement():
     # 50 frames pile up in one batch, stick pushed to raw 3000 (dx = 952)
     port.deliver(b"".join(b"3000,2048,1\n" for _ in range(50)))
     ctrl.update()
-    assert len(MOVES) == 1, f"expected 1 pointer move for a 50 frame backlog, got {len(MOVES)}"
-    # and it must be the newest frame's delta, not the sum of the backlog
-    expected = 952 * ctrl.config["mouse"]["base_speed"]
-    assert abs(MOVES[0][1] - expected) < 0.5, f"unexpected move {MOVES[0]}, expected ~{expected}"
-
+    for move in MOVES:
+        magnitude = abs(move[0]) + abs(move[1])
+        assert magnitude < 1.0, f"backlog moved the cursor {magnitude}px: {move}"
+    assert len(MOVES) <= 1, (
+        f"expected at most one pointer move for a 50 frame backlog, got {len(MOVES)}")
 
 if __name__ == "__main__":
     failures = 0

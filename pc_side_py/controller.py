@@ -41,7 +41,7 @@ class JoystickController:
             # Keep in sync with config.json
             self.config = {
                 "audio": {"master_mute": False, "profile_shift": True, "media_actions": True, "arrow_actions": True},
-                "mouse": {"deadzone": 600, "base_speed": 0.015, "max_speed_mult": 4.0, "ramp_time": 2.9, "sniper_mult": 0.2},
+                "mouse": {"deadzone": 155, "base_speed": 1.65, "max_speed_mult": 4.0, "ramp_time": 2.9, "sniper_mult": 0.2},
                 "scroll": {"deadzone": 1000, "scroll_amount": 4, "cooldown": 0.35},
                 "media": {"deadzone": 2000, "cooldown": 0.4},
                 "arrow": {"deadzone": 2000, "cooldown": 0.34}
