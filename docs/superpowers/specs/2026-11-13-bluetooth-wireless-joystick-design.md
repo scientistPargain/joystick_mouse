@@ -2,7 +2,7 @@
 
 Date: 2026-11-13
 Branch: `deepanshu/bluetoothWirelessv1.0`
-Status: awaiting approval
+Status: approved (2026-11-13)
 
 ## Decided during design
 
