@@ -10,7 +10,7 @@ from flask import Flask, render_template
 from flask_socketio import SocketIO
 import gevent
 from controller import JoystickController
-from transport import Link, discover_link
+from transport import discover_link
 
 # Windows' default timer granularity is ~15.6 ms, which turns gevent.sleep(0.001)
 # into a ~15 ms sleep and drops the sensor loop from ~650 Hz to ~65 Hz: half of
@@ -22,8 +22,9 @@ except Exception:
     pass
 
 # Serial Port Settings
+# Preferred port to probe first; discovery falls back to every other port when
+# it delivers no valid frames (e.g. a power bank in the USB socket).
 SERIAL_PORT = 'COM10'
-BAUD_RATE = 115200
 
 # The sensor loop runs ~650x/s, but the dashboard only needs 50 Hz to look live.
 # Emitting every tick floods the browser and can block the gevent hub, which
