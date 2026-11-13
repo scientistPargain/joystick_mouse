@@ -1,7 +1,7 @@
 # Joystick Multi-Tool (ESP32 → PC)
 
 Turn a cheap analog 2-axis joystick module into a configurable PC input device.
-The ESP32 reads the joystick and streams its position over USB serial; a Python
+The ESP32 reads the joystick and streams its position over USB serial or Bluetooth; a Python
 engine on the PC turns that stream into mouse movement, scrolling, media keys and
 arrow keys — with a live web dashboard for tuning the feel without reflashing
 anything.
@@ -18,8 +18,9 @@ anything.
 - **Tuning without touching code.** Deadzones, speeds, cooldowns and audio
   feedback are live-editable sliders in a browser dashboard, so the feel can be
   dialled in while holding the device in your hand.
-- **No driver, no pairing, no cloud.** Everything is a USB serial link plus a
-  local Python process. It works offline and on any machine with Python.
+- **No driver, no cloud.** USB works out of the box; Bluetooth needs a one-time
+  pairing in Windows, then nothing. Everything runs offline and on any machine
+  with Python.
 
 ## Features
 
@@ -63,10 +64,37 @@ cd pc_side_py
 ```
 
 Open **http://127.0.0.1:5000** for the dashboard. Close the terminal to stop.
+The engine finds the joystick by itself — it tries the configured port first,
+then the others, and waits for the device while the dashboard is already open.
+The panel shows which link is active: `USB (COM10)` or `Bluetooth (COM14)`.
 
 > Run the command **from inside `pc_side_py/`** — the config file is opened by
-> relative path. Also check the COM port: `SERIAL_PORT` is set to `COM5` in
-> `app.py`, `pc_controller.py` and `pc_controller_v2.py`.
+> relative path. `SERIAL_PORT` in `app.py` is the preferred port to try first;
+> the two legacy scripts (`pc_controller.py`, `pc_controller_v2.py`) still take
+> their port from the file directly.
+
+### 4. Or: use it wireless (Bluetooth)
+
+The firmware advertises itself over Bluetooth Classic (SPP) as **`JoystickMouse`**,
+so Windows sees it as an ordinary COM port — no Python dependency beyond what is
+already installed.
+
+1. Flash the firmware (step 1) and power the board from a power bank or battery.
+2. Windows → **Settings → Bluetooth & devices → Add device → Bluetooth** → pick
+   `JoystickMouse`. Pairing auto-accepts any host, so you are not asked for a PIN.
+3. Start the engine (step 3). It probes the ports, finds the Bluetooth COM port
+   streaming valid frames, and connects on its own. Unplugging the stick from a
+   USB port or powering it off drops the link; the engine keeps searching and
+   reconnects when it reappears — no restart.
+4. The cable still works and takes precedence: plug the data cable in and the
+   engine switches to USB; unplug it and it falls back to Bluetooth.
+
+> A power bank in the board's USB socket makes Windows show a COM port that
+> carries no data — the engine rejects it after ~1.2 s and uses Bluetooth
+> instead. That is what "cable wins" means in practice.
+>
+> The dashboard must stay open or the tuning panel and telemetry are gone,
+> although the input keeps working through the active link.
 
 ### 4. Tune it
 
@@ -77,10 +105,12 @@ Move a slider → the change applies immediately (in memory only). Hit
 > Deadzones are in raw ADC units (0–4095), not pixels. Values above ~1000 mean
 > the stick must be pushed more than half its travel — start around 100–300.
 
-### Running the test
+### Running the tests
 
 ```powershell
 .\pc_side_py\venv\Scripts\python.exe test\test_rx_framing.py
+.\pc_side_py\venv\Scripts\python.exe test\test_transport.py
+.\pc_side_py\venv\Scripts\python.exe test\test_speed_model.py
 ```
 
 ## Using the joystick
@@ -95,9 +125,10 @@ Move a slider → the change applies immediately (in memory only). Hit
 ## Project layout
 
 ```
-src/main.cpp              ESP32 firmware: reads pots/button, streams over serial, drives the buzzer
+src/main.cpp              ESP32 firmware: reads pots/button, streams over USB + Bluetooth, drives the buzzer
 pc_side_py/
-  app.py                  Flask + Socket.IO server, telemetry feed, dashboard events
+  app.py                  Flask + Socket.IO server, telemetry feed, dashboard events, link reconnect
+  transport.py            Link discovery: classify, probe and select the active transport
   controller.py           JoystickController: parsing, button state machine, config I/O
   modes.py                The four input profiles
   config.json             Live tuning values (deadzones, speeds, cooldowns, audio flags)

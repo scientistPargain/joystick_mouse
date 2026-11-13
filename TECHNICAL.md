@@ -137,19 +137,68 @@ lost.
 
 ---
 
-## 4. Serial protocol
+## 4. Serial protocol and link selection
 
 | Direction | Payload | Rate | Notes |
 |---|---|---|---|
-| ESP32 → PC | `rawX,rawY,button\n` | ~125 Hz | ASCII CSV, one line per frame |
+| ESP32 → PC | `rawX,rawY,button\n` | ~125 Hz (USB) | ASCII CSV, one line per frame |
 | PC → ESP32 | `BEEP:<count>\n` | on demand | ASCII, newline-terminated |
+| ESP32 → PC | same frame, over Bluetooth SPP | whatever the link delivers | identical bytes |
 
-Both sides are plain ASCII — debug with any serial monitor
-(`pio run -e esp32dev -t monitor`).
+The firmware streams the identical frame over **both** USB and Bluetooth SPP
+(`src/main.cpp` calls `send_frame()`, which writes to `Serial` and to
+`SerialBT` when a client is connected). It cannot sense which link, if any, is
+carrying the application, so it does not try to — it stays autonomous.
 
-If you change the frame format, change `controller.py:update()` in the same
-commit; nothing validates the protocol at runtime, a mismatch shows up as
-silently ignored input.
+### 4.1 Which link the PC uses
+
+`pc_side_py/transport.py` owns the choice. `discover_link(preferred, timeout)`
+builds the candidate list — the configured `SERIAL_PORT` first, then the
+remaining ports with USB-classified ports before Bluetooth-classified ones —
+and accepts only a port that delivers a **real joystick frame**:
+
+- `classify(description, hwid)` tags a port `bluetooth` when `"bluetooth"`
+  appears in its description or `"BTHENUM"` in its hwid; anything else is
+  treated as USB. (A power bank in the board's USB socket still makes the
+  CP210x enumerate a COM port — an enumerated port that never sends a byte is
+  the failure mode this rule catches.)
+- Each candidate is probed byte by byte for up to `timeout` seconds
+  (default 1.2 s) against `^\d{1,4},\d{1,4},\d$` with all three fields within
+  `0..4095`. Boot chatter (`ets Jul 29…`), `load:0x…,len:…` and similar lines
+  never match, so a port is only accepted when it really is streaming
+  joystick frames.
+- The probe stops at the **first** valid frame, leaving every later byte
+  unread in the driver buffer — the controller takes over with the stream
+  intact, with no partial-frame loss.
+- Ports that fail to open (in use, missing, permission denied) are skipped;
+  a rejected port is always closed before the next one is tried.
+
+`discover_link` returns `None` when nothing answers — the engine then starts
+the dashboard anyway in a *searching* state and re-probes in the background.
+
+### 4.2 Reconnecting
+
+`app.py` yields from the sensor loop on a dead port
+(`joystick_controller.update()` raises out of `in_waiting`), closes the old
+handle, and re-discovers instead of exiting. A USB cable that carries no data,
+an unplugged cable, a powered-off device or a Bluetooth disconnect all behave
+the same: the dashboard keeps running, the link-status element shows the new
+link (or `searching…`), and no restart is ever required.
+
+### 4.3 The `link_status` event
+
+The socket event `link_status` carries `{kind, port}` (`kind` is
+`"usb" | "bluetooth" | null`). It is emitted whenever the active link changes,
+and again on every browser `connect` so a refreshed dashboard shows the
+current link. The dashboard renders it as `USB (COM10)`, `Bluetooth (COM14)`
+or `searching…`.
+
+### 4.4 Frame and reader rules are link-agnostic
+
+Everything downstream of `transport.Link.serial` — the framing reader
+(`controller.py:update`), the frame format, the 4-character `BEEP:` command —
+is identical over USB and Bluetooth. Nothing else in the engine knows or cares
+which transport is in use.
 
 ---
 
@@ -257,18 +306,23 @@ very next input frame without restarting anything.
 **MouseMode**
 
 ```python
-speed_factor = 1.0 + (max_speed_mult - 1.0) * min(duration_held / ramp_time, 1.0)
-current_modifier = base_speed * speed_factor          # accelerating
-current_modifier = base_speed * sniper_mult           # precision mode
-current_modifier = base_speed                         # at rest / below deadzone
-move_x = dy * current_modifier
-move_y = dx * current_modifier
+dt = current_time - self.last_frame_time     # clamped to MAX_FRAME_GAP (0.05 s)
+current_modifier = base_speed * speed_factor # px/s per raw unit, accelerating
+current_modifier = base_speed * sniper_mult  # precision mode
+current_modifier = base_speed                # at rest / below deadzone
+move_x = dy * current_modifier * dt          # pixels per second
+move_y = dx * current_modifier * dt
 ```
 
 - The **X/Y axes are swapped** on purpose: `dy` drives the screen's X axis and
   `dx` drives the screen's Y axis. This compensates for the physical
   orientation of the joystick module. Swap them if your module is mounted
   differently.
+- Movement is **pixels per second**, so the pointer is equally responsive on
+  USB (~110 frames/s) and on Bluetooth (fewer, jitterier frames) — the rate
+  at which the link delivers frames does not change the speed of the cursor.
+- `MAX_FRAME_GAP` (0.05 s) clamps how much a single frame may move the
+  pointer, so a stalled link cannot teleport the cursor.
 - The ramp timer starts the moment the stick leaves the deadzone and resets
   when it returns to it.
 - `pyautogui.moveRel()` takes floats, so partial pixels are supported.
@@ -342,34 +396,35 @@ directory.
     "arrow_actions":  true    // beep on arrow actions
   },
   "mouse": {
-    "deadzone":       150,    // raw ADC units ignored at rest
-    "base_speed":     0.015,  // pixels per raw unit PER FRAME (see note)
-    "max_speed_mult": 3.0,    // speed multiplier at full ramp
-    "ramp_time":      0.6,    // seconds to reach max_speed_mult
-    "sniper_mult":    0.15    // precision-mode multiplier
+    "deadzone":       155,    // raw ADC units ignored at rest
+    "base_speed":     1.65,   // pixels per raw unit PER SECOND
+    "max_speed_mult": 4.0,    // speed multiplier at full ramp
+    "ramp_time":      2.9,    // seconds to reach max_speed_mult
+    "sniper_mult":    0.2     // precision-mode multiplier
   },
-  "scroll": { "deadzone": 400, "scroll_amount": 4, "cooldown": 0.35 },
-  "media":  { "deadzone": 800, "cooldown": 0.4 },
-  "arrow":  { "deadzone": 600, "cooldown": 0.34 }
+  "scroll": { "deadzone": 1000, "scroll_amount": 4, "cooldown": 0.35 },
+  "media":  { "deadzone": 2000, "cooldown": 0.4 },
+  "arrow":  { "deadzone": 2000, "cooldown": 0.34 }
 }
 ```
 
 Deadzones are in **raw ADC units (0–4095)**, not pixels. With the stick resting
-near raw 2000 and `CENTER` at 2048, a deadzone of 150 means the cursor starts
-moving after roughly 200 units of push (~5 % of travel). A deadzone of 2000
-means the stick has to be shoved almost to its end before anything happens.
+near raw 2000 and `CENTER` at 2048, a deadzone of 155 means the cursor starts
+moving after roughly 200 units of push. The values above are the ones currently
+on this machine — the dashboard is the intended way to tune them; a checkout
+keeps whatever its author chose to commit.
 
-**`base_speed` is per frame, not per second.** The pointer moves
-`dx × base_speed` pixels *for every frame the device sends* (~110/s measured),
-so the on-screen speed is `dx × base_speed × 110` px/s and it scales with the
-frame rate. Reference values with the defaults above:
+**`base_speed` is pixels per raw unit per second.** The pointer moves
+`dx × base_speed` pixels for every second of stick deflection, multiplied by
+the acceleration ramp; the device frame rate does not enter into it, so USB and
+Bluetooth feel the same. Reference values with the defaults above:
 
-| deflection (raw units) | px/s at ramp start | px/s after the 0.6 s ramp |
+| deflection (raw units) | px/s at ramp start | px/s after the 2.9 s ramp |
 |---|---|---|
-| 150 | ~250 | ~670 |
-| 450 | ~750 | ~2000 |
-| 950 | ~1570 | ~4200 |
-| 2000 | ~3300 | ~8800 |
+| 155 | ~255 | ~1030 |
+| 450 | ~745 | ~2970 |
+| 950 | ~1570 | ~6270 |
+| 2000 | ~3300 | ~13200 |
 
 ### 7.2 Fallback defaults
 
@@ -468,11 +523,11 @@ and `dx`/`dy` when it emits `telemetry_data`, and the panel labels the rows
 Deliberate or hardware-specific behaviours that look like bugs but are not
 "fixed" by accident:
 
-- **The pointer speed is frame-rate dependent.** `base_speed` is applied per
-  frame, so the px/s scales with how many frames the device sends (~110/s).
-  Before the framing fix in §5.1 roughly half the frames were being dropped by
-  the port purge, which silently halved the pointer speed; the fix restored it
-  to the real frame rate. Any future change to the frame rate changes the feel.
+- **The pointer speed is not frame-rate dependent anymore.** `base_speed` is
+  pixels per raw unit **per second** and each frame moves the pointer by
+  `dx × modifier × dt` with `dt` clamped to 0.05 s, so USB and Bluetooth give
+  the same feel. (It *used* to be per frame, which made the feel depend on the
+  frame rate.)
 - **The axes are swapped**: `move_x = dy`, `move_y = dx` (`modes.py`). This
   compensates for the physical orientation of the joystick module. If the
   module is mounted differently, swap the two.
@@ -480,12 +535,15 @@ Deliberate or hardware-specific behaviours that look like bugs but are not
   joystick actually rests near raw 2000/1968 — a constant offset of
   (-48, -80). Harmless while the deadzone is above ~100, but press **Capture
   Rest Center Baseline** once to make the travel symmetric.
-- **The firmware's command read is blocking.** `Serial.readStringUntil('\n')`
-  waits for a newline with no timeout, so a command that arrives without one
-  freezes the firmware (and with it the telemetry). The PC always appends
-  `\n`; a future command type must do the same.
+- **The firmware's command read used to be blocking.** The reader now assembles
+  lines byte-by-byte and holds a partial line until its newline arrives, so a
+  command without a newline can no longer freeze the firmware (and with it the
+  telemetry).
 - **The dashboard's slider broadcast** re-syncs every open browser on each
   `update_setting`, i.e. on every `oninput` tick while a slider is dragged.
+- **Bluetooth bandwidth is finite.** Over SPP the device link is slower and
+  jitterier than USB; if the pointer ever looks stepped, that is interpolated
+  follow-up work — recorded in the design document, deliberately deferred.
 
 ## 11. Troubleshooting
 
@@ -494,7 +552,7 @@ Deliberate or hardware-specific behaviours that look like bugs but are not
 | Pointer teleports/jitters at rest, deadzone ignored | A frame was corrupted in the reader (historically `reset_input_buffer()` cutting the next frame). Check the raw values in the dashboard telemetry: they must stay inside a narrow band (~1950–2050). Run `pc_side_py/test_rx_framing.py`. |
 | Cursor keeps flying after the stick is released | A backlog of frames was replayed as movement. The reader must only apply the newest frame (§5.1). |
 | Everything feels sluggish / laggy | The sensor loop is running at ~65 Hz instead of ~650 Hz: `timeBeginPeriod(1)` is missing (§6), or the device frame rate dropped. |
-| `Serial interface initialization error` at startup | Wrong COM port. Check Device Manager; update `SERIAL_PORT` in `app.py` (and the two legacy scripts). |
+| `Serial interface initialization error` at startup | Rarely seen — `app.py` now discovers links automatically instead of exiting. If you hit it, check Device Manager; the two legacy scripts still need `SERIAL_PORT` set correctly. |
 | Engine starts but the pointer never moves | Run from `pc_side_py/`; check `config.json` was found (a missing file silently loads weaker fallback defaults). |
 | Pointer drifts when the stick is at rest | Centre is off — press **Capture Rest Center Baseline** while the stick rests, or raise `mouse.deadzone`. |
 | Nothing happens until the stick is pushed far | Deadzone too high for your pot — lower `mouse.deadzone` (raw units, 0–4095). |
@@ -503,4 +561,7 @@ Deliberate or hardware-specific behaviours that look like bugs but are not
 | Buzzer silent | Wrong buzzer type (passive instead of active) or `audio.master_mute` is on. |
 | Dashboard toggles inverted | The `master_mute` control is intentionally inverted in the client. |
 | Mode switch beep has the wrong count | `mode_names` and `self.modes` are out of sync — keep the same order. |
+| Bluetooth paired, dashboard shows `searching…` | Windows exposes two COM ports per SPP device; only the outgoing one carries data. The engine probes all of them, so Bluetooth is normally picked up automatically — if it isn't, give the connection a few seconds (initial SPP setup is slow) or check that the paired profile was "Standard Serial". |
+| Panel shows a COM port although only the power bank is plugged in | Expected: a power bank makes the CP210x enumerate a data-free COM port; the engine rejects it after ~1.2 s and uses Bluetooth. |
+| Nothing works although the USB cable is plugged in | The cable wins by design — unplug it to use the wireless link. |
 | Serial monitor garbage | Baud mismatch — everything must be 115200. |
