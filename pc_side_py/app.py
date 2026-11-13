@@ -6,11 +6,11 @@ import ctypes
 import os
 import json
 import time
-import serial
 from flask import Flask, render_template
 from flask_socketio import SocketIO
 import gevent
 from controller import JoystickController
+from transport import Link, discover_link
 
 # Windows' default timer granularity is ~15.6 ms, which turns gevent.sleep(0.001)
 # into a ~15 ms sleep and drops the sensor loop from ~650 Hz to ~65 Hz: half of
@@ -34,8 +34,8 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = 'joystick_secret_xyz!'
 socketio = SocketIO(app, async_mode='gevent', cors_allowed_origins="*")
 
-esp32_serial = None
 joystick_controller = None
+active_link = None
 
 def load_config_data():
     if os.path.exists("config.json"):
@@ -44,30 +44,50 @@ def load_config_data():
     return {}
 
 def background_joystick_loop():
-    global joystick_controller
+    global joystick_controller, active_link
     last_emit = 0.0
     while True:
-        if joystick_controller:
+        if joystick_controller is None:
+            link = discover_link(SERIAL_PORT)
+            if link is None:
+                gevent.sleep(1.0)   # nothing on the bus yet: the probe itself paces this
+                continue
+            active_link = link
+            joystick_controller = JoystickController(link.serial)
+            print(f"[ENGINE] Joystick linked over {link.kind} on {link.port}")
+            socketio.emit('link_status', {'kind': link.kind, 'port': link.port})
+        else:
             try:
                 joystick_controller.update()
-                now = time.time()
-                if now - last_emit >= TELEMETRY_INTERVAL:
-                    last_emit = now
-                    telemetry = joystick_controller.latest_telemetry
-                    socketio.emit('telemetry_data', {
-                        # The stick module is mounted rotated: the pot's Y axis drives
-                        # the pointer's horizontal axis (see the move_x/move_y mapping in
-                        # modes.py). Report the axes the pointer actually uses so the
-                        # dashboard matches what the cursor does.
-                        'raw_x': telemetry['raw_y'],
-                        'raw_y': telemetry['raw_x'],
-                        'button': telemetry['button'],
-                        'dx': telemetry['dy'],
-                        'dy': telemetry['dx'],
-                        'current_mode': joystick_controller.mode_names[joystick_controller.current_mode_idx]
-                    })
             except Exception:
-                pass
+                # the link died (cable unplugged / device powered off): drop it and rediscover
+                try:
+                    joystick_controller.esp32.close()
+                except Exception:
+                    pass
+                joystick_controller = None
+                active_link = None
+                print("[ENGINE] Joystick link lost - searching again...")
+                socketio.emit('link_status', {'kind': None, 'port': None})
+                gevent.sleep(0.001)
+                continue
+
+            now = time.time()
+            if now - last_emit >= TELEMETRY_INTERVAL:
+                last_emit = now
+                telemetry = joystick_controller.latest_telemetry
+                socketio.emit('telemetry_data', {
+                    # The stick module is mounted rotated: the pot's Y axis drives
+                    # the pointer's horizontal axis (see the move_x/move_y mapping in
+                    # modes.py). Report the axes the pointer actually uses so the
+                    # dashboard matches what the cursor does.
+                    'raw_x': telemetry['raw_y'],
+                    'raw_y': telemetry['raw_x'],
+                    'button': telemetry['button'],
+                    'dx': telemetry['dy'],
+                    'dy': telemetry['dx'],
+                    'current_mode': joystick_controller.mode_names[joystick_controller.current_mode_idx]
+                })
         gevent.sleep(0.001)
 
 @app.route('/')
@@ -76,14 +96,18 @@ def index():
 
 @socketio.on('connect')
 def handle_connect():
-    global joystick_controller
+    global joystick_controller, active_link
     print("[DASHBOARD] Web Client Connected/Refreshed. Reverting memory to disk baseline...")
-    
+
     if joystick_controller:
         # Re-read config.json from disk to wipe out any unsaved trial variations
-        joystick_controller.load_config() 
-        
+        joystick_controller.load_config()
+
     socketio.emit('sync_config', load_config_data())
+    socketio.emit('link_status', {
+        'kind': active_link.kind if active_link else None,
+        'port': active_link.port if active_link else None
+    })
 
 @socketio.on('update_setting')
 def handle_setting_update(data):
@@ -142,12 +166,13 @@ def handle_test_beep(data):
             pass
 
 if __name__ == '__main__':
-    try:
-        esp32_serial = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=0.001)
-    except Exception as e:
-        print(f"[CRITICAL] Serial interface initialization error: {e}")
-        os._exit(1)
+    link = discover_link(SERIAL_PORT)
+    if link is not None:
+        active_link = link
+        joystick_controller = JoystickController(link.serial)
+        print(f"[ENGINE] Joystick linked over {link.kind} on {link.port}")
+    else:
+        print("No joystick found yet - searching... (the dashboard is up while it waits)")
 
-    joystick_controller = JoystickController(esp32_serial)
     gevent.spawn(background_joystick_loop)
     socketio.run(app, host='127.0.0.1', port=5000, debug=False)

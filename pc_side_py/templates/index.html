@@ -289,6 +289,7 @@
         <header>
             <div style="font-size: 1.1rem; color: var(--muted-text)">Live Sandbox Tuning Panel (Changes Apply Instantly to Test)</div>
             <div class="status-badge">Active State: <span id="current-mode">Loading...</span></div>
+            <div class="status-badge">Link: <span id="link-status">searching…</span></div>
         </header>
 
         <div class="dashboard-grid">
@@ -482,6 +483,15 @@
                 btn.disabled = true;
             }
         }
+
+        // Live link status: which transport the engine picked, or "searching…"
+        socket.on('link_status', function(data) {
+            let label = 'searching…';
+            if (data && data.kind) {
+                label = (data.kind === 'bluetooth' ? 'Bluetooth' : 'USB') + ' (' + data.port + ')';
+            }
+            document.getElementById('link-status').innerText = label;
+        });
 
         // Live Telemetry receiver pipe
         socket.on('telemetry_data', function(data) {
