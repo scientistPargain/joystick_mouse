@@ -102,6 +102,22 @@ def test_garbage_does_not_accept_a_port():
                          open_serial=fake_open({"COM10": junk})) is None
 
 
+def test_winning_link_keeps_an_open_handle():
+    fake = FakeSerial(b"2000,1968,1\r\n")
+    link = discover_link("COM10", timeout=0.05, list_ports=lambda: [USB_PORT],
+                         open_serial=lambda port, baudrate=None, timeout=None: fake)
+    assert link.port == "COM10"
+    assert not link.serial.closed, "the controller receives the port open — probe closed it"
+
+
+def test_rejected_port_is_closed():
+    fake = FakeSerial(b"")
+    link = discover_link(None, timeout=0.05, list_ports=lambda: [USB_PORT],
+                         open_serial=lambda port, baudrate=None, timeout=None: fake)
+    assert link is None
+    assert fake.closed, "rejected ports must be closed before the next candidate is tried"
+
+
 def test_nothing_answers_returns_none():
     assert discover_link(None, timeout=0.05, list_ports=lambda: [],
                          open_serial=fake_open({})) is None

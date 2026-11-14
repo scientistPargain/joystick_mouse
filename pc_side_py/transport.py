@@ -98,8 +98,11 @@ def discover_link(preferred=None, timeout=PROBE_TIMEOUT,
         except Exception:
             continue
         try:
-            if _probe(stream, time.monotonic() + timeout):
-                return Link(port=device, serial=stream, kind=classify(description, hwid))
-        finally:
-            stream.close()
+            accepted = _probe(stream, time.monotonic() + timeout)
+        except Exception:
+            accepted = False
+        if accepted:
+            # keep the handle open for the controller; only rejected ports get closed
+            return Link(port=device, serial=stream, kind=classify(description, hwid))
+        stream.close()
     return None
