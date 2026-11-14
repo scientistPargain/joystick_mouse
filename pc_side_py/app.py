@@ -24,7 +24,7 @@ except Exception:
 # Serial Port Settings
 # Preferred port to probe first; discovery falls back to every other port when
 # it delivers no valid frames (e.g. a power bank in the USB socket).
-SERIAL_PORT = 'COM10'
+SERIAL_PORT = 'COM9'
 
 # The sensor loop runs ~650x/s, but the dashboard only needs 50 Hz to look live.
 # Emitting every tick floods the browser and can block the gevent hub, which
@@ -37,6 +37,12 @@ socketio = SocketIO(app, async_mode='gevent', cors_allowed_origins="*")
 
 joystick_controller = None
 active_link = None
+last_link_port = None  # last port that delivered valid frames; tried first on rediscovery
+_link_failures = 0      # consecutive exceptions from the sensor loop
+# A single blip on a Bluetooth port (e.g. a ClearCommError hiccup) must not
+# tear down the SPP session: dropping and re-opening the port flaps the link,
+# which is what users saw as connect/disconnect many times per second.
+MAX_CONSECUTIVE_LINK_FAILURES = 8
 
 def load_config_data():
     if os.path.exists("config.json"):
@@ -45,32 +51,41 @@ def load_config_data():
     return {}
 
 def background_joystick_loop():
-    global joystick_controller, active_link
+    global joystick_controller, active_link, last_link_port, _link_failures
     last_emit = 0.0
     while True:
         if joystick_controller is None:
-            link = discover_link(SERIAL_PORT)
+            link = discover_link(last_link_port or SERIAL_PORT)
             if link is None:
                 gevent.sleep(1.0)   # nothing on the bus yet: the probe itself paces this
                 continue
             active_link = link
+            last_link_port = link.port
+            _link_failures = 0
             joystick_controller = JoystickController(link.serial)
             print(f"[ENGINE] Joystick linked over {link.kind} on {link.port}")
             socketio.emit('link_status', {'kind': link.kind, 'port': link.port})
         else:
             try:
                 joystick_controller.update()
-            except Exception:
-                # the link died (cable unplugged / device powered off): drop it and rediscover
+                _link_failures = 0
+            except Exception as e:
+                _link_failures += 1
+                print(f"[ENGINE] sensor loop error #{_link_failures}: {type(e).__name__}: {e}")
+                if _link_failures < MAX_CONSECUTIVE_LINK_FAILURES:
+                    gevent.sleep(0.05)
+                    continue
+                # too many consecutive failures: the link really died
                 try:
                     joystick_controller.esp32.close()
                 except Exception:
                     pass
                 joystick_controller = None
                 active_link = None
+                _link_failures = 0
                 print("[ENGINE] Joystick link lost - searching again...")
                 socketio.emit('link_status', {'kind': None, 'port': None})
-                gevent.sleep(0.001)
+                gevent.sleep(0.05)
                 continue
 
             now = time.time()
