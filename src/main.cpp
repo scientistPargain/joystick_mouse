@@ -1,5 +1,6 @@
 #include "config.h"
 #include "buzzer.h"
+#include "battery.h"
 #include "hid.h"
 #include "input.h"
 #include "serial_commands.h"
@@ -20,6 +21,7 @@ void setup() {
   pinMode(SW_PIN, INPUT_PULLUP);
   buzzer_init();
   pinMode(BATTERY_PIN, INPUT);
+  battery_init();
   analogSetAttenuation(ADC_11db);
 
   inputStateInit(inputState);
@@ -47,6 +49,13 @@ void loop() {
   // Profile switch beeps
   if (mv.mode_shift_beeps) {
     buzzer_beep(mv.mode_shift_beeps);
+  }
+
+  // Report battery level every 5 s so Windows shows a moving percentage
+  static unsigned long lastBattery = 0;
+  if (millis() - lastBattery >= 5000) {
+    lastBattery = millis();
+    hid_set_battery_level(battery_read_percent());
   }
 
   pump_serial_commands();
