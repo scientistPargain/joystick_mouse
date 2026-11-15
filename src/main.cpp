@@ -26,6 +26,8 @@ void setup() {
 
   inputStateInit(inputState);
   hid_init("JoystickMouse");
+  Serial.print("[MODE] ");
+  Serial.println(profileName(inputState.profile));
 }
 
 void loop() {
@@ -34,20 +36,50 @@ void loop() {
   int swRaw = digitalRead(SW_PIN); // 0 = pressed, 1 = released
 
   // USB telemetry, unchanged: rawX,rawY,button\n
-  Serial.print(rawX);
-  Serial.print(",");
-  Serial.print(rawY);
-  Serial.print(",");
-  Serial.println(swRaw);
+  // Serial.print(rawX);
+  // Serial.print(",");
+  // Serial.print(rawY);
+  // Serial.print(",");
+  // Serial.println(swRaw);
 
   // Bluetooth HID report
   float now = millis() / 1000.0f;
   int swPressed = (swRaw == LOW) ? 1 : 0;
+
   MoveResult mv = inputStep(inputState, rawX, rawY, swPressed, now);
-  hid_send_mouse_report(mv.buttons, mv.dx, mv.dy, mv.wheel);
+  // Skip queueing the mouse report when nothing changed: idle identical reports
+  // just overflow the BLE tx queue and spew rc=-1 from the stack. Motion keeps
+  // the full rate — a dropped motion delta is lost cursor travel.
+  static int lastDx = 127, lastDy = 127, lastWheel = -2, lastBtns = -1;
+  if (mv.dx != lastDx || mv.dy != lastDy || mv.wheel != lastWheel || mv.buttons != lastBtns) {
+    hid_send_mouse_report(mv.buttons, mv.dx, mv.dy, mv.wheel);
+    lastDx = mv.dx; lastDy = mv.dy; lastWheel = mv.wheel; lastBtns = mv.buttons;
+  }
+  // Keyboards/consumer controls must not stream reports every 8 ms — BLE
+  // notification bandwidth is finite and the mouse report already saturates it.
+  // Send only on change.
+  static uint8_t lastMod = 0, lastKey = 0;
+  if (mv.keyboard_modifier != lastMod || mv.keyboard_key1 != lastKey) {
+    Serial.print("[KEY] mod=");
+    Serial.print(mv.keyboard_modifier);
+    Serial.print(" key=");
+    Serial.println(mv.keyboard_key1);
+    hid_send_keyboard_report(mv.keyboard_modifier, mv.keyboard_key1);
+    lastMod = mv.keyboard_modifier;
+    lastKey = mv.keyboard_key1;
+  }
+  static uint16_t lastConsumer = 0;
+  if (mv.consumer_code != lastConsumer) {
+    Serial.print("[MEDIA] code=");
+    Serial.println(mv.consumer_code);
+    hid_send_consumer_report(mv.consumer_code);
+    lastConsumer = mv.consumer_code;
+  }
 
   // Profile switch beeps
   if (mv.mode_shift_beeps) {
+    Serial.print("[MODE] ");
+    Serial.println(profileName(inputState.profile));
     buzzer_beep(mv.mode_shift_beeps);
   }
 

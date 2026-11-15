@@ -15,7 +15,13 @@ struct InputState {
   float subX, subY;         // sub-pixel accumulators
   bool button_down;         // physical button state
   unsigned long button_pressed_at; // millis()
-  Profile profile_shift_pending;   // profile chosen by a hold, applied on release
+  bool mode_shifted_this_press;    // pressed-edge flag: cycle only once per hold
+  float lastCooldownTime;    // seconds, last Media/Arrow/key action (with cooldown)
+  // Boot calibration: average the resting reading so media/arrow deadzones
+  // aren't eaten by an off-center stick (e.g. 1960/2000 instead of 2048)
+  int center_x, center_y;      // raw ADC midpoint after calibration (x=pot X, y=pot Y)
+  float calib_sum_x, calib_sum_y;
+  int calib_count;
 };
 
 struct MoveResult {
@@ -25,6 +31,9 @@ struct MoveResult {
   uint8_t buttons;           // HID bitmask
   bool sniper_active;
   uint8_t mode_shift_beeps;  // beeps to emit on a hold-shift, else 0
+  uint8_t keyboard_modifier; // 0 = no key pressed
+  uint8_t keyboard_key1;      // 0 = no key (we only need one key at a time)
+  uint16_t consumer_code;     // 0 = no consumer key
 };
 
 void inputStateInit(InputState& s);
