@@ -4,14 +4,16 @@
 #include "hid.h"
 #include "input.h"
 #include "serial_commands.h"
+#include "telemetry.h"
 
 /* Wiring for the two input paths:
  *
- *   USB cable -> telemetry (rawX,rawY,button\n) and BEEP commands
- *   Bluetooth -> BLE HID mouse reports
+ *   USB cable  -> telemetry (rawX,rawY,button\n) and BEEP commands
+ *   Bluetooth  -> BLE HID (mouse/keyboard/consumer), the same telemetry and
+ *                 BEEP commands via the custom control service
  *
  * main.cpp only ties those together; the input decision logic lives in
- * input.cpp and the HID service lives in hid.cpp.
+ * input.cpp, the HID service in hid.cpp, the custom service in telemetry.cpp.
  */
 
 static InputState inputState;
@@ -35,12 +37,21 @@ void loop() {
   int rawY = analogRead(Y_PIN);
   int swRaw = digitalRead(SW_PIN); // 0 = pressed, 1 = released
 
-  // USB telemetry, unchanged: rawX,rawY,button\n
-  // Serial.print(rawX);
-  // Serial.print(",");
-  // Serial.print(rawY);
-  // Serial.print(",");
-  // Serial.println(swRaw);
+  // USB telemetry: rawX,rawY,button\n — unchanged wire format, always printed
+  // (the Python side ignores any line whose comma-split isn't exactly 3 fields,
+  // so our [MODE]/[KEY]/[MEDIA] debug lines are dropped harmlessly).
+  char frame[24];
+  snprintf(frame, sizeof(frame), "%d,%d,%d\n", rawX, rawY, swRaw);
+  Serial.print(frame);
+
+  // BLE telemetry: identical bytes on the notify characteristic, throttled to
+  // 20 Hz — the dashboard emits at most 50 Hz and this keeps the BLE tx queue
+  // free for the HID reports.
+  static unsigned long lastBleTx = 0;
+  if (millis() - lastBleTx >= 50 && hid_is_connected()) {
+    lastBleTx = millis();
+    telemetry_send_frame(frame, strlen(frame));
+  }
 
   // Bluetooth HID report
   float now = millis() / 1000.0f;

@@ -1,5 +1,6 @@
 #include "hid.h"
 #include "config.h"
+#include "telemetry.h"
 
 #include <BLEDevice.h>
 #include <BLEHIDDevice.h>
@@ -100,7 +101,13 @@ static const uint8_t reportMap[] = {
 
 class ServerCallbacks : public BLEServerCallbacks {
 public:
-  void onConnect(BLEServer* server) override { connected = true; }
+  void onConnect(BLEServer* server) override {
+    connected = true;
+    // Keep advertising while connected: a connected peripheral that goes dark
+    // is invisible to other centrals (PC dashboard, phone). The HID connection
+    // stays up; advertising just shares the radio's idle slots.
+    server->getAdvertising()->start();
+  }
   void onDisconnect(BLEServer* server) override {
     connected = false;
     server->getAdvertising()->start();
@@ -159,10 +166,12 @@ void hid_init(const char* deviceName) {
   consumerInput = create_input_report(hidService, REPORT_ID_CONSUMER, 0x01);
 
   hid->startServices();
+  telemetry_init(server);            // custom control service alongside HID
   hid->setBatteryLevel(100);
 
   BLEAdvertising* advertising = server->getAdvertising();
   advertising->addServiceUUID(hid->hidService()->getUUID());
+  advertising->addServiceUUID(BLEUUID(TELEMETRY_SERVICE_UUID));
   advertising->setAppearance(0x03C2);      // General HID Device / Mouse
   advertising->setScanResponse(true);
   advertising->setMinPreferred(0x06);
