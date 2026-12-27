@@ -6,10 +6,11 @@ from modes import MouseMode, ScrollMode, MediaMode, ArrowKeysMode
 
 class JoystickController:
     def __init__(self, serial_instance, tap_threshold=0.25, mode_hold_threshold=0.8):
-        self.esp32 = serial_instance
+        self.esp32 = serial_instance          # None until a transport is attached
         self.tap_threshold = tap_threshold
         self.mode_hold_threshold = mode_hold_threshold
         self.config_path = "config.json"
+        self.last_frame_at = 0                # time.time() of the last valid frame
         
         # Load the configuration database matrix
         self.load_config()
@@ -68,6 +69,8 @@ class JoystickController:
             pass
 
     def update(self):
+        if self.esp32 is None:
+            return                       # no link yet — dashboard keeps running
         if self.esp32.in_waiting > 0:
             try:
                 # Read every arrived byte and split on newlines. Never purge the port:
@@ -97,6 +100,7 @@ class JoystickController:
         raw_x = int(data[0])
         raw_y = int(data[1])
         button = int(data[2])
+        self.last_frame_at = time.time()
         current_time = time.time()
 
         dx = raw_x - self.CENTER_X

@@ -1,11 +1,15 @@
-# MUST BE AT THE ABSOLUTE TOP to patch libraries before imports
+# MUST BE AT THE ABSOLUTE TOP to patch libraries before imports.
+# thread=False: the BLE client (bleak) runs asyncio in its own real thread and
+# relies on real threading primitives — gevent's cooperative ones never wake
+# a real thread and the asyncio loop starves. Everything else stays patched.
 from gevent import monkey
-monkey.patch_all()
+monkey.patch_all(thread=False)
 
 import ctypes
 import os
 import json
 import time
+import threading
 import serial
 from flask import Flask, render_template
 from flask_socketio import SocketIO
@@ -25,6 +29,26 @@ except Exception:
 SERIAL_PORT = 'COM10'
 BAUD_RATE = 115200
 
+# Which transport the joystick is linked over — 'usb' wins when the cable works,
+# bleak takes over otherwise ("cable wins").
+LINK_STATE = {'kind': None, 'label': 'Not connected — is the device powered on?'}
+_link_lock = threading.Lock()
+
+def link_snapshot():
+    with _link_lock:
+        return dict(LINK_STATE)
+
+def link_label():
+    with _link_lock:
+        return LINK_STATE['label']
+
+def set_link(kind, label):
+    with _link_lock:
+        changed = LINK_STATE['kind'] != kind
+        LINK_STATE.update(kind=kind, label=label)
+    if changed:
+        print(f"[LINK] {label}")
+
 # The sensor loop runs ~650x/s, but the dashboard only needs 50 Hz to look live.
 # Emitting every tick floods the browser and can block the gevent hub, which
 # stalls the sensor loop and leaves a backlog of frames to be replayed.
@@ -34,7 +58,6 @@ app = Flask(__name__)
 app.config['SECRET_KEY'] = 'joystick_secret_xyz!'
 socketio = SocketIO(app, async_mode='gevent', cors_allowed_origins="*")
 
-esp32_serial = None
 joystick_controller = None
 
 def load_config_data():
@@ -46,11 +69,16 @@ def load_config_data():
 def background_joystick_loop():
     global joystick_controller
     last_emit = 0.0
+    last_link = None
     while True:
         if joystick_controller:
             try:
                 joystick_controller.update()
                 now = time.time()
+                link = link_snapshot()
+                if link != last_link:
+                    last_link = link
+                    socketio.emit('link_status', link)
                 if now - last_emit >= TELEMETRY_INTERVAL:
                     last_emit = now
                     telemetry = joystick_controller.latest_telemetry
@@ -70,6 +98,53 @@ def background_joystick_loop():
                 pass
         gevent.sleep(0.001)
 
+def link_worker():
+    """Keep hunting for the joystick forever: USB first, then BLE.
+
+    Both links stream frames constantly (USB ~125 Hz, BLE ~20 Hz). If the
+    device was connected and frames stop for 3 s, the link is dead — drop it
+    and start hunting again. Real OS thread (no gevent greenlets): the BLE
+    connect blocks for seconds and must not stall the hub.
+    """
+    while True:
+        with _link_lock:
+            transport = joystick_controller.esp32
+        if transport is not None:
+            last = getattr(joystick_controller, 'last_frame_at', 0)
+            if last and (time.time() - last) > 3.0:
+                print("[LINK] Joystick stopped streaming — dropping the link")
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+                with _link_lock:
+                    joystick_controller.esp32 = None
+                set_link(None, 'Not connected — is the device powered on?')
+            time.sleep(1.0)
+            continue
+
+        transport = None
+        kind = None
+        try:
+            transport = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=0.001)
+            kind, label = 'usb', f'USB ({SERIAL_PORT})'
+        except Exception:
+            try:
+                from ble_transport import BleJoystick
+                transport = BleJoystick(timeout=6.0)
+                kind, label = 'bluetooth', 'Bluetooth (JoystickMouse)'
+            except Exception as e:
+                print(f"[LINK] No joystick found ({e})")
+                kind, label = None, None
+        if transport is not None:
+            with _link_lock:
+                joystick_controller.esp32 = transport
+                joystick_controller.last_frame_at = time.time()
+            set_link(kind, label)
+            time.sleep(1.0)
+        else:
+            time.sleep(2.0)
+
 @app.route('/')
 def index():
     return render_template('index.html')
@@ -81,9 +156,10 @@ def handle_connect():
     
     if joystick_controller:
         # Re-read config.json from disk to wipe out any unsaved trial variations
-        joystick_controller.load_config() 
-        
+        joystick_controller.load_config()
+
     socketio.emit('sync_config', load_config_data())
+    socketio.emit('link_status', link_snapshot())
 
 @socketio.on('update_setting')
 def handle_setting_update(data):
@@ -142,12 +218,8 @@ def handle_test_beep(data):
             pass
 
 if __name__ == '__main__':
-    try:
-        esp32_serial = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=0.001)
-    except Exception as e:
-        print(f"[CRITICAL] Serial interface initialization error: {e}")
-        os._exit(1)
-
-    joystick_controller = JoystickController(esp32_serial)
+    # The dashboard always starts, linked or not — link_worker hunts forever.
+    joystick_controller = JoystickController(None)
     gevent.spawn(background_joystick_loop)
+    threading.Thread(target=link_worker, daemon=True).start()
     socketio.run(app, host='127.0.0.1', port=5000, debug=False)

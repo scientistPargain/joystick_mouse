@@ -114,6 +114,8 @@
         }
 
         #current-mode { color: var(--active-color); }
+        #link-badge { color: var(--active-color); }
+        #link-badge.link-down { color: var(--danger, #ef4444); }
 
         .dashboard-grid {
             display: grid;
@@ -288,6 +290,7 @@
     <div class="container">
         <header>
             <div style="font-size: 1.1rem; color: var(--muted-text)">Live Sandbox Tuning Panel (Changes Apply Instantly to Test)</div>
+            <div class="status-badge">Link: <span id="link-badge">…</span></div>
             <div class="status-badge">Active State: <span id="current-mode">Loading...</span></div>
         </header>
 
@@ -482,6 +485,12 @@
                 btn.disabled = true;
             }
         }
+
+        socket.on('link_status', function(data) {
+            var badge = document.getElementById('link-badge');
+            badge.innerText = data.label;
+            badge.classList.toggle('link-down', data.kind === null || data.kind === undefined);
+        });
 
         // Live Telemetry receiver pipe
         socket.on('telemetry_data', function(data) {
